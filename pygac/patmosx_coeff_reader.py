@@ -158,6 +158,12 @@ class Translator:
         pygac_sat_coeffs["date_of_launch"] = date_of_launch.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         # thermal channels
         for ch in ("3b", "4", "5"):
+            if ch == "5" and patmosx_sat_coeffs["a2_5"] == 0:
+                # AVHRR/1 instruments (e.g. NOAA-6, -8, -10) have no channel 5,
+                # and PATMOS-x gives zeros for it. As in the shipped calibration
+                # file, use the channel 4 coefficients for channel 5.
+                pygac_sat_coeffs["channel_5"] = dict(pygac_sat_coeffs["channel_4"])
+                continue
             pygac_sat_coeffs["channel_{0}".format(ch)] = {
                 "b0": patmosx_sat_coeffs["ch{0}_b0".format(ch)],
                 "b1": patmosx_sat_coeffs["ch{0}_b1".format(ch)],
