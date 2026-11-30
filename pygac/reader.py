@@ -1294,6 +1294,7 @@ class Reader(ABC):
         calibrated_ds.attrs["median_gcp_distance"] = mdist
 
         if n_gcps < self.min_gcps:
+            self._keep_the_coarse_shift(calibrated_ds, along_track_seconds)
             raise RuntimeError(
                 f"Only {n_gcps} ground control point(s) survived matching; "
                 f"at least {self.min_gcps} are required to constrain the fit"
@@ -1323,6 +1324,29 @@ class Reader(ABC):
 
             calibrated_ds = orthocorrection(calibrated_ds, sat_zen, self.dem)
         calibrated_ds["times"].data = self._times_as_np_datetime64
+
+    def _keep_the_coarse_shift(self, calibrated_ds, along_track_seconds):
+        """Carry a pass refused for too few control points by the shift the coarse search found.
+
+        The coarse search matched the whole swath against the reference before any point
+        was, and how far it carried the swath along its own track holds whether or not
+        enough points survived to fit an attitude to. Without it, the refused pass keeps
+        the position of its orbit alone: for a clock some seconds off, tens of kilometres
+        along the track. With it, the pass lands where a fit finding that shift and no
+        attitude would have put it. A pass refused for its matches is not carried: points
+        that no geometry explains do not say where the swath is either.
+        """
+        if not np.isfinite(along_track_seconds) or along_track_seconds == 0:
+            return
+        shift = np.timedelta64(int(along_track_seconds * 1e9), "ns")
+        lons, lats = self._compute_lonlats(time_offset=shift)
+        self._times_as_np_datetime64 += shift
+        calibrated_ds["longitude"].data = lons
+        calibrated_ds["latitude"].data = lats
+        calibrated_ds["times"].data = self._times_as_np_datetime64
+        calibrated_ds.attrs["navigation"]["coarse_shift_kept_in_seconds"] = float(along_track_seconds)
+        LOG.info("%s refused for too few control points; kept the coarse shift of %.2f s along the track",
+                 self.filename, along_track_seconds)
 
     def _terrain_heights_at(self, lonlats):
         """Read the DEM's height, in metres, under each control point's reference position.

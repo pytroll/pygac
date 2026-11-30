@@ -2783,6 +2783,52 @@ def test_a_pass_refused_for_its_matches_keeps_what_they_were_judged_on(pod_file_
     assert record["unexplained_displacement_in_pixels"] > 8
 
 
+def test_a_pass_refused_for_too_few_points_keeps_the_coarse_shift(pod_file_with_tbm_header, pod_tle, monkeypatch):
+    """Too few points to fit is no reason to throw away where the coarse search found the swath.
+
+    The coarse search carried the swath along its own track before the points were
+    matched; refused for too few of them, the pass would otherwise keep the position of
+    its orbit alone, which for a clock some seconds off is tens of kilometres away. Kept,
+    the shift puts the pass where a fit finding it and nothing else would have.
+    """
+    navigate_with(monkeypatch, count=5, along_track_lines=24.0)
+    refused = a_georeferenced_pass(pod_file_with_tbm_header, pod_tle, monkeypatch)
+    with pytest.warns(RuntimeWarning):
+        kept = refused.get_calibrated_dataset()
+    shift = kept.attrs["navigation"]["coarse_along_track_shift_in_seconds"]
+
+    navigate_with(monkeypatch, count=60, time_offset=shift)
+    fitted = a_georeferenced_pass(pod_file_with_tbm_header, pod_tle, monkeypatch).get_calibrated_dataset()
+
+    assert kept.attrs["georeferenced"] is False
+    assert kept.attrs["navigation"]["coarse_shift_kept_in_seconds"] == pytest.approx(shift)
+    np.testing.assert_allclose(kept["longitude"].values, fitted["longitude"].values)
+    np.testing.assert_allclose(kept["latitude"].values, fitted["latitude"].values)
+    np.testing.assert_array_equal(kept["times"].values, fitted["times"].values)
+
+
+def test_a_pass_refused_for_its_matches_keeps_its_orbit_position(pod_file_with_tbm_header, pod_tle, monkeypatch):
+    """Matches no geometry explains say nothing about where the swath is, the coarse shift included."""
+    def scattered(calibrated_ds, count):
+        rng = np.random.default_rng(0)
+        for name, values in (("gcp_y", np.arange(float(count)) * 30), ("gcp_x", np.arange(float(count)) * 30),
+                             ("gcp_y_displacement", rng.uniform(-24, 24, count)),
+                             ("gcp_x_displacement", rng.uniform(-24, 24, count))):
+            calibrated_ds[name] = xr.DataArray(values, dims=["points"])
+
+    positions = []
+    for lines in (24.0, 0.0):
+        navigate_with(monkeypatch, field=scattered, along_track_lines=lines)
+        reader = a_georeferenced_pass(pod_file_with_tbm_header, pod_tle, monkeypatch)
+        with pytest.warns(RuntimeWarning):
+            positions.append(reader.get_calibrated_dataset())
+
+    shifted, orbit = positions
+    assert "coarse_shift_kept_in_seconds" not in shifted.attrs["navigation"]
+    np.testing.assert_array_equal(shifted["latitude"].values, orbit["latitude"].values)
+    np.testing.assert_array_equal(shifted["times"].values, orbit["times"].values)
+
+
 def a_swath_crossing(lat, lon, heading, width, lines=120):
     """Return lon/lats laid out like a swath: lines along a track, samples spread across it."""
     from pyproj import Geod
