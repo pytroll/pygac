@@ -2682,6 +2682,27 @@ def test_the_record_says_how_far_the_trustworthy_points_ended_up(pod_file_with_t
     assert "mismatches" in caplog.text and "smooth part" in caplog.text
 
 
+def test_the_record_tells_the_matching_noise_from_the_navigation_error(pod_file_with_tbm_header, pod_tle, monkeypatch):
+    """The trusted spread mixes the matcher's noise with the navigation still wrong; the record keeps them apart.
+
+    Every point here is off by the same navigation error, with noise of its own on top
+    and a few mismatches among them. The noise is read from neighbouring points, and what
+    it leaves of the spread is the navigation error, which is what a target is met by.
+    """
+    rng = np.random.default_rng(4)
+    misses = np.array([0.3, -0.25]) + rng.normal(0.0, 0.4, (300, 2))
+    misses[[3, 50, 120]] += [[10.0, -14.0]] * 3
+    navigate_with(monkeypatch, count=300, misses=misses)
+    reader = a_georeferenced_pass(pod_file_with_tbm_header, pod_tle, monkeypatch)
+
+    record = reader.get_calibrated_dataset().attrs["navigation"]
+
+    np.testing.assert_allclose([record["residual_matching_noise_in_lines"],
+                                record["residual_matching_noise_in_samples"]], 0.4, rtol=0.2)
+    np.testing.assert_allclose([record["error_in_lines"], record["error_in_samples"]],
+                               [0.3, 0.25], atol=0.12)
+
+
 def test_the_fit_is_told_the_terrain_height_of_every_control_point(pod_file_with_tbm_header, pod_tle, monkeypatch,
                                                                     tmp_path):
     """Given a DEM, the fit allows for how high each reference stands.

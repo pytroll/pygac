@@ -1345,7 +1345,10 @@ class Reader(ABC):
         """Store what is left of each control point's miss, in swath lines and samples, and its spread.
 
         The spread is taken over the points the fit used, so it shares their optimism: a
-        point fitted against says less about the navigation than one held out would.
+        point fitted against says less about the navigation than one held out would. With
+        three parameters fitted to hundreds of points the optimism is small, a few hundredths
+        of a pixel, and the spread is then told apart into the matcher's noise and the
+        navigation error, the part that says how far the product is off.
         """
         for name, component, axis in (("gcp_y_residual", 0, "lines"), ("gcp_x_residual", 1, "samples")):
             calibrated_ds[name] = xr.DataArray(
@@ -1373,6 +1376,21 @@ class Reader(ABC):
             "residual_trusted_rms_in_samples": judged.trusted_rms[1],
             "residual_systematic_rms_in_lines": judged.systematic_rms[0],
             "residual_systematic_rms_in_samples": judged.systematic_rms[1],
+        })
+        # The trusted spread is the matcher's noise and the navigation still wrong together.
+        # Neighbouring points beyond the matcher's window share the second but not the first,
+        # so they tell the two apart; the navigation error is what a geolocation target is met by.
+        # It is kept as the record's plain "error": written out, the record's fields take a
+        # "navigation_" prefix, and it arrives as navigation_error_in_lines and _samples.
+        from georeferencer.georeferencer import COVARIANCE_WINDOW
+        from pyorbital.geoloc_avhrr import tell_noise_from_navigation
+
+        told = tell_noise_from_navigation(gcps, fit.misses, closest=COVARIANCE_WINDOW)
+        calibrated_ds.attrs["navigation"].update({
+            "residual_matching_noise_in_lines": told.matching_noise[0],
+            "residual_matching_noise_in_samples": told.matching_noise[1],
+            "error_in_lines": told.navigation_error[0],
+            "error_in_samples": told.navigation_error[1],
         })
 
     @staticmethod
