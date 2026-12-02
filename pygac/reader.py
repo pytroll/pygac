@@ -24,6 +24,7 @@ from pyorbital.geoloc import compute_pixels, get_lonlatalt
 from pyorbital.orbital import Orbital
 
 from pygac import gac_io
+from pygac.slerp import slerp
 from pygac.utils import calculate_sun_earth_distance_correction, centered_modulus, get_absolute_azimuth_angle_diff
 
 LOG = logging.getLogger(__name__)
@@ -102,6 +103,7 @@ class Reader(ABC):
         calibration_method="noaa",
         calibration_parameters=None,
         correct_scanlines=True,
+        correct_scantimes="pygac",
         reference_image=None,
         dem=None,
         compute_lonlats_from_tles: bool = False,
@@ -122,7 +124,8 @@ class Reader(ABC):
                                 calibration coefficients
             calibration_file: path to json file containing default calibrations
             header_date: the date to use for pod header choice. Defaults to "auto".
-            correct_scanlines: Remove corrrupt scanline numbers. Defaults to True
+            correct_scanlines: Remove corrupt scanline numbers. Defaults to True
+            correct_scantimes: Apply correction to scanline times.
             reference_image: the reference image to use for georeferencing
             dem: the digital elevation model to use for orthocorrection
             compute_lonlats_from_tles: Do not use the longitudes and latitudes provided in the file, rather compute them
@@ -138,6 +141,7 @@ class Reader(ABC):
         self.creation_site = (creation_site or "NSS").encode("utf-8")
         self.header_date = header_date
         self.correct_scanlines = correct_scanlines
+        self.correct_scantimes = correct_scantimes
         self.head = None
         self.scans = None
         self.spacecraft_name = None
@@ -311,7 +315,7 @@ class Reader(ABC):
             buffer (bytes, bytearray): buffer to read from
             count (int): number of expected scanlines
         """
-        # Calculate the actual number of complete scanlines. The integer divisoin
+        # Calculate the actual number of complete scanlines. The integer division
         # may strip a potentially incomplete line at the end of the file.
         line_count = len(buffer) // self.scanline_type.itemsize
         if line_count != count:
@@ -484,14 +488,22 @@ class Reader(ABC):
         if self._times_as_np_datetime64 is None:
             # Read timestamps
             year, jday, msec = self._get_times_from_file()
-
-            # Correct invalid values
-            year, jday, msec = self.correct_times_median(year=year, jday=jday, msec=msec)
             self._times_as_np_datetime64 = self.to_datetime64(year=year, jday=jday, msec=msec)
-            try:
-                self._times_as_np_datetime64 = self.correct_times_thresh()
-            except TimestampMismatch as err:
-                LOG.error(str(err))
+
+            if self.correct_scantimes == 'pygac':
+                # Correct invalid values
+                year, jday, msec = self.correct_times_median(year=year, jday=jday, msec=msec)
+                self._times_as_np_datetime64 = self.to_datetime64(year=year, jday=jday, msec=msec)
+                try:
+                    self._times_as_np_datetime64 = self.correct_times_thresh()
+                except TimestampMismatch as err:
+                    LOG.error(str(err))
+
+            elif self.correct_scantimes == 'sstcci':
+                try:
+                    self.correct_times_sstcci()
+                except TimestampMismatch as err:
+                    LOG.error(str(err))
 
         return self._times_as_np_datetime64
 
@@ -980,6 +992,7 @@ class Reader(ABC):
         # Make sure the TLE we found is within the threshold
         delta_days = abs(sdate - dates[iindex]) / np.timedelta64(1, "D")
         if delta_days > self.tle_thresh:
+            LOG.warning(f"Can't find suitable TLE data for {sdate}. Best match {delta_days} days")
             raise NoTLEData(
                 "Can't find tle data for %s within +/- %d days around %s"
                 % (self.spacecraft_name, self.tle_thresh, sdate)
@@ -1312,6 +1325,192 @@ class Reader(ABC):
         LOG.debug("Corrected %s timestamp(s)", str(len(corrupt_lines[0])))
 
         return self._times_as_np_datetime64
+
+    def correct_times_sstcci(self, threshold=0.2):
+        """Correct corrupted timestamps using the SST-CCI method.
+
+        Args:
+            threshold (float): Threshold for timestamp gap / corruption
+                detection, specified in effective number of scanlines.
+
+        Returns:
+            None
+
+        """
+
+        times = self._times_as_np_datetime64
+        # TODO - check for corrupt header timestamps and skip this check if needed
+        #        e.g. could take times from filename
+        t0 = np.datetime64(self.get_header_timestamp('start'))
+        t1 = np.datetime64(self.get_header_timestamp('end'))
+
+        # Time relative to start of file
+        delta_msec = (times - t0) / np.timedelta64(1, 'ms')
+
+        # Calculate offset in scanline position estimated from scantime and ideal
+        # Offset should start at zero, and increase whenever there is a data gap
+        ideal = np.arange(len(self.scans))
+        offset = xr.DataArray(delta_msec * self.scan_freq - ideal, dims=['line'])
+
+        # Flag scanlines which fall outside the header timestamps
+        mask_bounds = np.isnan(offset) | (times < (t0 - np.timedelta64(60, 's'))) | (times > t1)
+        LOG.info(f"Timestamps: {mask_bounds.sum().item()} out of bounds")
+        offset[mask_bounds] = np.nan
+        offset = offset.ffill('line').bfill('line')
+
+        if np.isnan(offset).all():
+            LOG.error("All timestamps invalid. Using header start time.")
+            offset[:] = 0
+        elif np.isnan(offset).any():
+            raise Exception("correct scantime: NaN offset should not occur here")
+
+        # Filter simple outliers. These are cases where one (or two) scanlines
+        # have anomalous scantimes before returning to the previous pattern.
+        # This does not include cases where a bad scantime overlaps a data gap
+        mask_simple = np.isnan(offset)
+        step = np.diff(offset)
+        for i in np.nonzero(step < -threshold)[0]:
+            j = len(step) - i - 1 # Count from end of array for checking bounds
+            if i > 0 and step[i-1] + step[i] == 0:
+                # Positive spike
+                mask_simple[i] = True
+            elif j > 0 and step[i] + step[i+1] == 0:
+                # Negative spike
+                mask_simple[i+1] = True
+            elif i > 1 and step[i-2] + step[i] == 0:
+                mask_simple[i-1] = True
+                mask_simple[i] = True
+            elif j > 1 and step[i] + step[i+2] == 0:
+                mask_simple[i] = True
+                mask_simple[i+1] = True
+
+        LOG.info(f"Timestamps: {mask_simple.sum().item()} simple outliers")
+        offset[mask_simple] = np.nan
+        offset = offset.ffill('line').bfill('line')
+
+        # Filter other outliers. This covers any other cases where the scanline
+        # offset decreases (i.e. time moves backwards) such as coincident bad
+        # time and data gap, or consecutive bad times.
+        mask_other = np.isnan(offset)
+        step = np.diff(offset)
+        for i in np.nonzero(step < -threshold)[0]:
+            left = offset[:i+1] > offset[i+1]
+            right = offset[i+1:] < offset[i]
+            if np.sum(right) > np.sum(left):
+                mask_other[:i+1] |= left
+            else:
+                mask_other[i+1:] |= right
+
+        LOG.info(f"Timestamps: {mask_other.sum().item()} other outliers")
+        offset[mask_other] = np.nan
+        offset = offset.ffill('line').bfill('line')
+
+        # Report an error if scantime is still not increasing monotonically
+        step = np.diff(offset)
+        if np.any(np.diff(offset) < -threshold):
+            LOG.error("correct_times_sstcci failed - scantime still jumps backwards")
+
+        # Save where we have changed the scantimes or detected data gaps as
+        # this should now be used inplace of the Level 1b Quality flags
+        self._mask_time = (mask_bounds | mask_simple | mask_other).values
+        self._mask_gap = np.concatenate(([False], step > threshold))
+
+        if self._mask_time.all():
+            LOG.error("No valid timestamps.")
+
+        # Convert the offsets back to scantimes
+        new_delta_msec = ((ideal + offset.values) / self.scan_freq).astype('m8[ms]')
+        self._times_as_np_datetime64 = t0 + new_delta_msec
+
+        # Update the scanline numbers to match the times
+        if not self.scans.flags.writeable:
+            self.scans = self.scans.copy()
+        self.scans["scan_line_number"] = ideal + offset.values + 1
+
+    def correct_lonlat_sstcci(self):
+        """Correct corrupted navigation by interpolating from nearest usable
+        geolocation data. Will also apply POD clock offsets if applicable.
+        
+        This function assumes that scanline times have been corrected using
+        the sstcci method. This is neccessary to ensure:
+        1: Scantimes are monotonically increasing
+        2: Bad scantimes are correctly flagged and corrected
+        """
+        if self.clock_drift_correction_applied:
+            LOG.error("Clock drift correction already applied.")
+            return
+
+        tic = datetime.datetime.now()
+        times = self.get_times()
+        lons, lats = self._get_lonlat_from_file()
+
+        # Need to exlude any scanlines with invalid navigation or timing data
+        # from the source grid. Note - the L1b flags are not a reliable indicator
+        # of bad data, so we are mostly relying on the mask set by correct_times_sstcci
+        QFlag = self.QFlag
+        flags = QFlag.FATAL_FLAG | QFlag.NO_EARTH_LOCATION
+        try:
+            mask = self._mask_time | self._get_corrupt_mask(flags)
+        except AttributeError:
+            LOG.warning("SSTCCI time correction not applied. Using L1b quality flag")
+            mask = self._get_corrupt_mask(flags | QFlag.TIME_ERROR)
+
+        times = times[~mask]
+        lons = lons[~mask]
+        lats = lats[~mask]
+
+        if self.adjust_clock_drift:
+            try:
+                offsets = self.compute_clock_offsets()
+                self._times_as_np_datetime64 -= (offsets * 1000).astype("timedelta64[ms]")
+                self.clock_drift_correction_applied = True
+                LOG.info("Applied clock drift correction")
+            except KeyError:
+                LOG.info(f"No clock drift info available for {self.spacecraft_name}")
+            except AttributeError:
+                # KLM sensors do not have clock drift corrections
+                pass
+
+        if len(times) < 2:
+            LOG.error("correct_lonlat_sstcci failed - no valid Earth location data")
+            # We can't set the lons/lats array here, so pygac behaviour will depend on
+            # user compute_lonlats_from_tles setting:
+            #   True:  lon/lat is calculated using pyorbital. Assume this is OK where l1b time is good
+            #   False: lon/lat is read from Level 1b. Data will all be invalid
+            if self.compute_lonlats_from_tles:
+                self._mask_nav = self._mask_time
+            else:
+                self._mask_nav = mask
+            return
+
+        LOG.info(f"Using navigation from {len(times)} / {len(mask)} scanlines")
+
+        newtimes = self._times_as_np_datetime64
+
+        # Interpolation weights and indices
+        ind = np.clip(np.searchsorted(times, newtimes) - 1, 0, len(times) - 2)
+        dtime = newtimes - times[ind]
+        dstep = times[ind+1] - times[ind]
+        f = dtime / dstep
+
+        # perform the slerp interpolation to the corrected times
+        slerp_res = slerp(lons[ind], lats[ind], lons[ind+1], lats[ind+1], f[:, np.newaxis, np.newaxis])
+
+        # set corrected values
+        self.lons = slerp_res[:, :, 0]
+        self.lats = slerp_res[:, :, 1]
+
+        # Flag any cases where the new nav is more than 0.5s (one GAC scanline)
+        # away from an original nav point. Clock shifts do not matter unless they
+        # push the line into a gap or beyond the end of the current file.
+        s_offset = np.abs(np.where(f > 0.5, f-1, f)) * dstep / np.timedelta64(1, 's')
+        self._mask_nav = s_offset > 0.5    # scan_freq is per ms
+
+        LOG.info(f"Maximum nav spacing: {dstep.max()/np.timedelta64(1, 's')}s")
+        LOG.info(f"Maximum slerp offset: {s_offset.max()}s")
+        LOG.info(f"{self._mask_nav.sum()} lines over 0.5s from source nav")
+        toc = datetime.datetime.now()
+        LOG.debug(f"Lon/lat adjustment took {toc-tic}")
 
     @property
     @abstractmethod
