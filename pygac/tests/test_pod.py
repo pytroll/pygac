@@ -76,6 +76,23 @@ class TestPOD(unittest.TestCase):
         head = {"data_set_name": name}
         LACPODReader._validate_header(head)
 
+    def test__validate_header_trusts_the_spacecraft_code_over_a_klm_platform_id(self):
+        """A POD header naming a KLM platform is read when its spacecraft code is a POD one.
+
+        Some reprocessed TIROS-N files carry "NN" in their data set name, the id of
+        NOAA-18, while their spacecraft code says TIROS-N.
+        """
+        name = b"BRN.HRPT.NN.D78310.S1338.E1352.B0034040.DD"
+        head = {"data_set_name": name, "noaa_spacecraft_identification_code": 1}
+        LACPODReader._validate_header(head)
+
+    def test__validate_header_refuses_a_klm_platform_id_without_a_pod_spacecraft_code(self):
+        """The platform id is refused when the spacecraft code is no POD one either."""
+        name = b"BRN.HRPT.NN.D78310.S1338.E1352.B0034040.DD"
+        head = {"data_set_name": name, "noaa_spacecraft_identification_code": 78}
+        with self.assertRaisesRegex(ReaderError, 'Improper platform id "NN"!'):
+            LACPODReader._validate_header(head)
+
     @mock.patch("pygac.reader.Reader.get_calibrated_channels")
     def test__get_calibrated_channels_uniform_shape(self, get_channels):
         """Test the uniform shape as required by gac_io.save_gac."""

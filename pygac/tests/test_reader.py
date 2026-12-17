@@ -1071,6 +1071,25 @@ def test_podlac_eosip(pod_file_with_tbm_header):
     # todo: test that duplicate lines are removed and recomputed
 
 
+def test_a_pod_file_naming_a_klm_platform_is_read_as_the_platform_its_header_codes(pod_file_with_tbm_header):
+    """Reprocessed POD files whose data set name gives a KLM platform id are still read.
+
+    Some reprocessed TIROS-N files carry "NN", NOAA-18's id, in both of their data set
+    names; the spacecraft code in their header is the one to go by.
+    """
+    from pygac import get_reader_class
+    content = pod_file_with_tbm_header.read_bytes()
+    named, misnamed = ("BRN.HRPT.NJ.".encode("cp500"), "BRN.HRPT.NN.".encode("cp500"))
+    assert content.count(named) == 2
+    pod_file_with_tbm_header.write_bytes(content.replace(named, misnamed))
+
+    reader_class = get_reader_class(pod_file_with_tbm_header)
+    assert reader_class is LACPODReader
+    reader = reader_class(interpolate_coords=False)
+    reader.read(pod_file_with_tbm_header)
+    assert reader.spacecraft_name == "noaa14"
+
+
 def test_read_to_dataset_is_a_dataset_including_channels_and_telemetry(pod_file_with_tbm_header, pod_tle):
     """Test creating an xr.Dataset from a gac file."""
     import xarray as xr

@@ -423,8 +423,24 @@ class PODReader(Reader):
             data_set_name.split(".")[:3])
         allowed_ids = ["TN", "NA", "NB", "NC", "ND", "NE", "NF", "NG",
                        "NH", "NI", "NJ"]
-        if platform_id not in allowed_ids:
-            raise ReaderError('Improper platform id "%s"!' % platform_id)
+        if platform_id in allowed_ids:
+            return
+        # Some reprocessed files name a platform that does not fly POD data (reprocessed
+        # TIROS-N files say "NN", NOAA-18's id), while the spacecraft code in their header
+        # is a POD one. The code is what the reader identifies the platform by anyway.
+        if cls._spacecraft_code_of(header) in cls.spacecraft_names:
+            LOG.debug('Data set name gives platform id "%s", which is not a POD platform; '
+                        "going by the spacecraft code in the header instead", platform_id)
+            return
+        raise ReaderError('Improper platform id "%s"!' % platform_id)
+
+    @staticmethod
+    def _spacecraft_code_of(header):
+        """Return the header's spacecraft code, or None if it has none."""
+        try:
+            return int(header["noaa_spacecraft_identification_code"])
+        except (KeyError, ValueError, IndexError):
+            return None
 
     def get_header_timestamp(self):
         """Get the timestamp from the header.
