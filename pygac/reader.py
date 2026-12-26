@@ -1432,6 +1432,12 @@ class Reader(ABC):
 
         rpy = self.get_attitude_coeffs()
         LOG.debug(f"Computing lon/lats with attitude {rpy}")
+        # Pyorbital 1.13+ uses the first time in each row for the whole scan.
+        # Flatten times, field angles and any per-scan attitude corrections
+        # together so each tie point keeps its own acquisition time.
+        rpy = tuple(np.broadcast_to(a, s_times.shape).ravel() if np.ndim(a) else a for a in rpy)
+        s_times = s_times.ravel()
+        sgeom.fovs = sgeom.fovs.reshape(2, -1)
         pixels_pos = compute_pixels((tle1, tle2), sgeom, s_times, rpy)
         pos_time = get_lonlatalt(pixels_pos, s_times)
 
