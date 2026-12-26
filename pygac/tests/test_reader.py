@@ -842,6 +842,26 @@ def test_read_to_dataset_with_interpolation(pod_file_with_tbm_header, pod_tle):
     assert dataset.coords["latitude"].shape == (3, 2048)
 
 
+def test_calibration_preserves_raw_counts(monkeypatch):
+    """Calibrating twice should use the original counts, including telemetry gaps."""
+    from pygac.calibration.noaa import calibrate
+
+    monkeypatch.setattr(FakeGACReader, "along_track", 15)
+    raw = FakeGACReader(interpolate_coords=False).create_counts_dataset()
+    raw.channels.data[:] = [150, 180, 634, 440, 424]
+    raw.ict_counts.data[:] = [745, 398, 378]
+    raw.space_counts.data[:] = [987, 992, 989]
+    raw.prt_counts.data[6] = 1
+    raw.ict_counts.data[2, 0] = 2
+    raw.space_counts.data[3, 0] = 3
+    original = raw.copy(deep=True)
+
+    calibrated = calibrate(raw)
+    xr.testing.assert_identical(raw, original)
+    assert not calibrated.channels.identical(raw.channels)
+    xr.testing.assert_identical(calibrate(raw), calibrated)
+
+
 def test_passing_calibration_coeffs_to_reader_init_is_deprecated():
     """Test that passing calibration-specific info to the reader's init is not allowed anymore."""
     with pytest.warns(PendingDeprecationWarning):
