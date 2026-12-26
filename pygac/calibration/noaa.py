@@ -26,7 +26,7 @@ def calibrate(ds, custom_coeffs=None, coeffs_file=None):
                             calibration coefficients
         calibration_file: path to json file containing default calibrations
     """
-    channels = ds["channels"].data
+    channels = ds["channels"].data.copy()
     times = ds.coords["times"]
     scan_line_numbers = ds["scan_line_index"].data
 
@@ -447,7 +447,8 @@ def calibrate_thermal(counts, prt, ict, space, line_numbers, channel, cal):
     # get the PRT index, iprt equals to 0 corresponds to the measurement gaps
     iprt = (line_numbers - line_numbers[0] + 5 - offset) % 5
 
-    # fill measured values below threshold by interpolation
+    # Interpolate gaps on a copy so the original telemetry can be reused.
+    prt = prt.copy()
     ifix = np.where(np.logical_and(iprt == 1, prt < prt_threshold))
     if len(ifix[0]):
         inofix = np.where(np.logical_and(iprt == 1, prt > prt_threshold))
@@ -490,6 +491,8 @@ def calibrate_thermal(counts, prt, ict, space, line_numbers, channel, cal):
     ict_threshold = 100
     space_threshold = 100
     if channel == 3:
+        ict = ict.copy()
+        space = space.copy()
         zeros = ict < ict_threshold
         nonzeros = np.logical_not(zeros)
         try:
