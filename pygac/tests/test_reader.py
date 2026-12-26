@@ -874,6 +874,21 @@ def test_computing_lonlats(pod_file_with_tbm_header, pod_tle):
     assert lons[0, -1] == pytest.approx(79.505688)
 
 
+@pytest.mark.parametrize("per_line", [False, True])
+def test_lonlats_independent_of_first_sample(pod_file_with_tbm_header, pod_tle, per_line):
+    """A tie point has the same location when sampled on its own."""
+    reader = LACPODReader(tle_dir=pod_tle.parent, tle_name=pod_tle.name, compute_lonlats_from_tles=True)
+    reader.read(pod_file_with_tbm_header)
+    times = reader.get_times()
+    if per_line:
+        reader._rpy = (0., 0., np.linspace(-0.01, 0.01, len(times))[:, None])
+    all_points = reader._compute_lonlat_from_tles(times)
+
+    reader.lonlat_sample_points = reader.lonlat_sample_points[-1:]
+    last_point = reader._compute_lonlat_from_tles(times)
+    np.testing.assert_allclose(last_point, np.asarray(all_points)[:, :, -1:], rtol=0, atol=1e-8)
+
+
 def test_recomputing_lonlats_with_time_offset(pod_file_with_tbm_header, pod_tle):
     """Test computing lons and lats from TLE data with time offset."""
     reader = LACPODReader(tle_dir=pod_tle.parent, tle_name=pod_tle.name, compute_lonlats_from_tles=True)

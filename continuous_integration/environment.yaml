@@ -15,7 +15,6 @@ dependencies:
   - pip
   - pip:
     - docutils
-    - pyorbital<1.13
     - python-geotiepoints
     - trollimage
     - pyspectral
