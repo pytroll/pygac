@@ -240,8 +240,8 @@ class TestGacReader(unittest.TestCase):
         reader = FakeGACReader()
         res = reader.get_calibrated_channels()
 
-        np.testing.assert_allclose(res[:, 1, 0], 8.84714652)
-        np.testing.assert_allclose(res[:, 2, 1], 10.23511303)
+        np.testing.assert_allclose(res[:, 1, 0], 8.85000482)
+        np.testing.assert_allclose(res[:, 2, 1], 10.23841975)
         assert reader.meta_data["calib_coeffs_version"] == "PATMOS-x, v2023"
 
     def test_get_calibrated_channels_with_wrong_prts(self):
@@ -249,8 +249,8 @@ class TestGacReader(unittest.TestCase):
         reader = FakeGACReaderWithWrongPRTs()
         res = reader.get_calibrated_channels()
 
-        np.testing.assert_allclose(res[:, 1, 0], 8.84714652)
-        np.testing.assert_allclose(res[:, 2, 1], 10.23511303)
+        np.testing.assert_allclose(res[:, 1, 0], 8.85000482)
+        np.testing.assert_allclose(res[:, 2, 1], 10.23841975)
         assert reader.meta_data["calib_coeffs_version"] == "PATMOS-x, v2023"
 
     def test_to_datetime64(self):
@@ -607,11 +607,33 @@ class TestGacReader(unittest.TestCase):
 
     def test_calculate_sun_earth_distance_correction(self):
         """Test the calculate sun earth distance correction method."""
-        self.reader._times_as_np_datetime64 = np.array([315748035469, 315748359969,
-                                     315751135469, 315754371969,
-                                     315754371969]).astype("datetime64[ms]")
+        from pyorbital import astronomy
+
+        times = np.array([315748035469, 315748359969,
+                          315751135469, 315754371969,
+                          315754371969]).astype("datetime64[ms]")
+        self.reader._times_as_np_datetime64 = times
         corr = self.reader.get_sun_earth_distance_correction()
-        numpy.testing.assert_almost_equal(corr, 0.96660494, decimal=7)
+        expected = astronomy.sun_earth_distance_correction(times[0]) ** 2
+        numpy.testing.assert_almost_equal(corr, expected, decimal=12)
+        numpy.testing.assert_almost_equal(corr, 0.96688267, decimal=7)
+
+        # Big-endian datetime64 (as stored in decoded scanlines) should match
+        self.reader._times_as_np_datetime64 = times.astype(">M8[ms]")
+        numpy.testing.assert_almost_equal(
+            self.reader.get_sun_earth_distance_correction(), expected, decimal=12
+        )
+
+        # Aphelion (~July 4) should give a correction factor > 1.0
+        aphelion = np.array(["2020-07-04T12:00:00"], dtype="datetime64[ms]")
+        self.reader._times_as_np_datetime64 = aphelion
+        corr_aphelion = self.reader.get_sun_earth_distance_correction()
+        self.assertGreater(corr_aphelion, 1.0)
+        numpy.testing.assert_almost_equal(
+            corr_aphelion,
+            astronomy.sun_earth_distance_correction(aphelion[0]) ** 2,
+            decimal=12,
+        )
 
     @mock.patch("pygac.reader.Reader.get_sun_earth_distance_correction")
     @mock.patch("pygac.reader.Reader.get_midnight_scanline")
@@ -860,8 +882,8 @@ def test_passing_calibration_to_reader():
 
     res = reader.get_calibrated_channels()
 
-    np.testing.assert_allclose(res[:, 1, 0], 8.84714652)
-    np.testing.assert_allclose(res[:, 2, 1], 10.23511303)
+    np.testing.assert_allclose(res[:, 1, 0], 8.85000482)
+    np.testing.assert_allclose(res[:, 2, 1], 10.23841975)
     assert reader.meta_data["calib_coeffs_version"] == "PATMOS-x, v2023"
 
 

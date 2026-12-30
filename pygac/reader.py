@@ -24,7 +24,7 @@ from pyorbital.geoloc import compute_pixels, get_lonlatalt
 from pyorbital.orbital import Orbital
 
 from pygac import gac_io
-from pygac.utils import calculate_sun_earth_distance_correction, centered_modulus, get_absolute_azimuth_angle_diff
+from pygac.utils import centered_modulus, get_absolute_azimuth_angle_diff
 
 LOG = logging.getLogger(__name__)
 
@@ -543,12 +543,11 @@ class Reader(ABC):
         return (scan_line_number - 1) / self.scan_freq
 
     def get_sun_earth_distance_correction(self):
-        """Get the julian day and the sun-earth distance correction."""
+        """Get the sun-earth distance correction."""
         self.get_times()
         # Shouldn't we use the start time from the header if available?
         start_time = self._times_as_np_datetime64[0]
-        jday = (start_time - start_time.astype("datetime64[Y]")).astype("timedelta64[D]").astype(int) + 1
-        return calculate_sun_earth_distance_correction(jday)
+        return astronomy.sun_earth_distance_correction(start_time) ** 2
 
     def update_meta_data(self):
         """Add some meta data to the meta_data dicitonary."""
