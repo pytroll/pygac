@@ -1,6 +1,7 @@
 import gzip
 import io
 import logging
+import warnings
 from contextlib import contextmanager, nullcontext
 
 import numpy as np
@@ -56,6 +57,10 @@ def centered_modulus(array, divisor):
 def calculate_sun_earth_distance_correction(jday):
     """Calculate the sun earth distance correction.
 
+    .. deprecated::
+        Use ``pyorbital.astronomy.sun_earth_distance_correction(utc_time) ** 2``
+        instead.
+
     In 2008 3-4 different equations of ESD were considered.
     This one was chosen as it at the time gave reflectances most closely
     matching the PATMOS-x data provided then by Andy Heidinger.
@@ -63,6 +68,12 @@ def calculate_sun_earth_distance_correction(jday):
     Formula might need to be reconsidered if jday is updated to a float.
 
     """
+    warnings.warn(
+        "calculate_sun_earth_distance_correction is deprecated; "
+        "use pyorbital.astronomy.sun_earth_distance_correction(utc_time) ** 2 instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     # Earth-Sun distance correction factor
     corr = 1.0 - 0.0334 * np.cos(2.0 * np.pi * (jday - 2) / 365.25)
     return corr

@@ -82,6 +82,7 @@ class TestUtils(unittest.TestCase):
         test_pathlike.lazy_opener_mock.__exit__.assert_called_once_with(None, None, None)
 
     def test_calculate_sun_earth_distance_correction(self):
-        """Test function for the sun distance corretction."""
-        corr = calculate_sun_earth_distance_correction(3)
+        """Test deprecated function for the sun-earth distance correction."""
+        with self.assertWarns(DeprecationWarning):
+            corr = calculate_sun_earth_distance_correction(3)
         np.testing.assert_almost_equal(corr, 0.96660494, decimal=7)
